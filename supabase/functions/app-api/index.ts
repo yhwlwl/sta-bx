@@ -876,6 +876,30 @@ async function handle(req: Request) {
     return ok(null)
   }
 
+  // Recovery intake only. Identity verification and password completion must be
+  // handled by a separately reviewed, verified recovery channel.
+  if (action === 'admin_request_account_recovery') {
+    if (!isSuperAdmin(actor)) throw new HttpError('仅超级管理员可发起账号找回。', 403)
+    const targetId = requiredString(body.user_id, '缺少成员编号。')
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+      throw new HttpError('成员编号无效。')
+    }
+    if (targetId === actor.user.id) throw new HttpError('请使用个人账号找回流程。')
+    const { data: target, error: targetError } = await admin.from('app_users')
+      .select('id,active').eq('id', targetId).maybeSingle()
+    if (targetError) throw new Error('成员信息读取失败。')
+    if (!target) throw new HttpError('成员不存在。', 404)
+    const recoveryRequestId = crypto.randomUUID()
+    await audit(actor.user.id, '发起账号找回核验', '待本人身份核验', {
+      recovery_request_id: recoveryRequestId, target_user_id: target.id,
+    })
+    return ok({
+      request_id: recoveryRequestId,
+      status: 'pending_identity_verification',
+      message: '已记录找回申请。需完成本人身份核验；本操作不修改密码、账号状态或会话。',
+    })
+  }
+
   if (action === 'admin_create_user') {
     requireRole(actor, 'admin')
     const result = await rpc('app_admin_create_user', {
